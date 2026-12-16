@@ -132,6 +132,31 @@ class BackoffCalculator:
         return jittered_backoff
 
 
+def _cause_chain(exception: BaseException) -> list[BaseException]:
+    """Return the exception followed by its explicit causes."""
+    chain: list[BaseException] = []
+    current: BaseException | None = exception
+    while current is not None and not any(current is seen for seen in chain):
+        chain.append(current)
+        current = current.__cause__
+    return chain
+
+
+def _chain_previous_attempt(
+    exception: BaseException, previous_attempt: BaseException
+) -> None:
+    """
+    Add the exception of the previous attempt to the end of the cause chain of `exception`.
+
+    This keeps the cause of an exception that was raised with `raise ... from ...`.
+    Nothing is added when both attempts share an exception, as that would create a cycle.
+    """
+    chain = _cause_chain(exception)
+    previous_chain = _cause_chain(previous_attempt)
+    if not any(a is b for a in chain for b in previous_chain):
+        chain[-1].__cause__ = previous_attempt
+
+
 __backoff_namespaces: dict[
     str | None, ContextVar[type[BackoffCalculator]]
 ] = defaultdict(
@@ -275,7 +300,7 @@ def retry(
                         return await cast(Awaitable[R], f(*args, **kwargs))
                     except Exception as e:
                         if last_exception is not None:
-                            e.__cause__ = last_exception
+                            _chain_previous_attempt(e, last_exception)
 
                         last_exception = e
                         if not isinstance(e, retry_on_exceptions):
@@ -300,7 +325,7 @@ def retry(
                         return f(*args, **kwargs)
                     except Exception as e:
                         if last_exception is not None:
-                            e.__cause__ = last_exception
+                            _chain_previous_attempt(e, last_exception)
 
                         last_exception = e
                         if not isinstance(e, retry_on_exceptions):
