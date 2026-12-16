@@ -3,6 +3,7 @@
 #
 # Licensed under the 3-clause BSD license, see the LICENSE file in the repository root.
 
+import asyncio
 import random
 import time
 import unittest
@@ -145,6 +146,55 @@ class TestExceptionChaining(unittest.TestCase):
                 assert e.__cause__ is not None
                 self.assertIsInstance(e.__cause__.__cause__, TypeError)
 
+    def test_explicit_cause_is_kept(self) -> None:
+        attempts: list[tuple[RuntimeError, ValueError]] = []
+
+        def fail() -> None:
+            cause = ValueError()
+            error = RuntimeError()
+            attempts.append((error, cause))
+            raise error from cause
+
+        @retry(retry_on_exceptions=RuntimeError, max_calls_total=3)
+        def sync_function() -> None:
+            fail()
+
+        @retry(retry_on_exceptions=RuntimeError, max_calls_total=3)
+        async def async_function() -> None:
+            fail()
+
+        for run in (sync_function, lambda: asyncio.run(async_function())):
+            attempts.clear()
+            with retry_immediately(), self.assertRaises(RuntimeError):
+                run()
+
+            # Each attempt is followed by its own cause, the last attempt first.
+            chain: list[BaseException] = []
+            current: BaseException | None = attempts[-1][0]
+            while current is not None:
+                chain.append(current)
+                current = current.__cause__
+
+            expected = [e for attempt in reversed(attempts) for e in attempt]
+            self.assertEqual(len(attempts), 3)
+            self.assertEqual(chain, expected)
+
+    def test_shared_exceptions_do_not_create_a_cycle(self) -> None:
+        shared = ValueError()
+
+        @retry(retry_on_exceptions=(RuntimeError, ValueError), max_calls_total=3)
+        def shared_cause() -> None:
+            raise RuntimeError() from shared
+
+        @retry(retry_on_exceptions=(RuntimeError, ValueError), max_calls_total=3)
+        def same_exception() -> None:
+            raise shared
+
+        for function in (shared_cause, same_exception):
+            with retry_immediately(), self.assertRaises((RuntimeError, ValueError)):
+                function()
+
+            self.assertIsNone(shared.__cause__)
 
 
 if __name__ == "__main__":
