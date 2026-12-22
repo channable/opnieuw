@@ -136,7 +136,7 @@ def _cause_chain(exception: BaseException) -> list[BaseException]:
     """Return the exception followed by its explicit causes."""
     chain: list[BaseException] = []
     current: BaseException | None = exception
-    while current is not None and not any(current is seen for seen in chain):
+    while current is not None and current not in chain:
         chain.append(current)
         current = current.__cause__
     return chain
